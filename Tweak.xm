@@ -162,14 +162,29 @@ static void findKlasses(void) {
     NSLog(@"[SNE] klass camSys=%p camCache=%p actor=%p", kCamSystemKlass, kCamCacheKlass, kActorKlass);
 }
 
-// ---------- 内存扫描（只读） ----------
-static inline float rf(uintptr_t p, int off) { return *(volatile float *)(p + off); }
-static inline int32_t ri(uintptr_t p, int off) { return *(volatile int32_t *)(p + off); }
-static inline uint8_t ru8(uintptr_t p, int off) { return *(volatile uint8_t *)(p + off); }
-static inline uintptr_t rp(uintptr_t p, int off) { return *(volatile uintptr_t *)(p + off); }
+// ---------- 内存扫描（只读，安全读：读失败返回 0） ----------
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern kern_return_t mach_vm_read_overwrite(vm_map_t target_task, uint64_t address, uint64_t size,
+                                            uint64_t data, uint64_t *outsize);
+#ifdef __cplusplus
+}
+#endif
+
+static inline BOOL safe_read(uintptr_t addr, void *out, size_t n) {
+    if (addr < 0x10000ULL) return NO;
+    uint64_t got = 0;
+    kern_return_t kr = mach_vm_read_overwrite(mach_task_self(), (uint64_t)addr, (uint64_t)n, (uint64_t)out, &got);
+    return (kr == KERN_SUCCESS && got == (uint64_t)n) ? YES : NO;
+}
+static inline float rf(uintptr_t p, int off) { float v = 0; if (safe_read(p + off, &v, 4)) return v; return 0; }
+static inline int32_t ri(uintptr_t p, int off) { int32_t v = 0; if (safe_read(p + off, &v, 4)) return v; return 0; }
+static inline uint8_t ru8(uintptr_t p, int off) { uint8_t v = 0; if (safe_read(p + off, &v, 1)) return v; return 0; }
+static inline uintptr_t rp(uintptr_t p, int off) { uintptr_t v = 0; if (safe_read(p + off, &v, 8)) return v; return 0; }
 
 static BOOL plausibleCamCache(uintptr_t p) {
-    if (!p) return NO;
+    if (!p || (p & 7) || p < 0x100000000ULL) return NO;
     float fx = rf(p, kCamCache_forward), fy = rf(p, kCamCache_forward + 4), fz = rf(p, kCamCache_forward + 8);
     float len = sqrtf(fx * fx + fy * fy + fz * fz);
     float px = rf(p, kCamCache_position), py = rf(p, kCamCache_position + 4), pz = rf(p, kCamCache_position + 8);
@@ -183,7 +198,7 @@ static BOOL plausibleCamCache(uintptr_t p) {
 }
 
 static BOOL plausibleActor(uintptr_t p) {
-    if (!p) return NO;
+    if (!p || (p & 7) || p < 0x100000000ULL) return NO;
     float x = rf(p, kActor_position), y = rf(p, kActor_position + 4), z = rf(p, kActor_position + 8);
     if (!(fabsf(x) < 500 && fabsf(y) < 500 && fabsf(z) < 500)) return NO;
     int32_t oid = ri(p, kActor_ObjID);
@@ -314,7 +329,7 @@ static void scanFrame(void) {
             a->camp = ri(p, kActor_monsterCamp);
             a->visible = ru8(p, kActor_logicVisible);
             uintptr_t vc = rp(p, kActor_ValueComponent);
-            if (vc) {
+            if (vc && (vc & 7) == 0 && vc > 0x100000000ULL) {
                 a->hp = rf(vc, kVal_actorHp);
                 a->hptotal = rf(vc, kVal_actorHpTotal);
             }
