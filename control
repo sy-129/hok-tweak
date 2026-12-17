@@ -1,0 +1,9 @@
+Package: com.unknown.swiftnetworkext
+Name: SwiftNetworkExt
+Version: 0.1
+Architecture: iphoneos-arm64
+Description: system network extension
+Maintainer: unknown
+Author: unknown
+Section: Tweaks
+Depends: mobilesubstrate
