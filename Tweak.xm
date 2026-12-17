@@ -116,6 +116,7 @@ typedef uint32_t (*fn_image_get_class_count)(void *);
 typedef void *(*fn_image_get_class)(void *, uint32_t);
 typedef const char *(*fn_class_get_name)(void *);
 typedef const char *(*fn_class_get_namespace)(void *);
+typedef void *(*fn_class_get_parent)(void *);
 
 static fn_domain_get p_domain_get = NULL;
 static fn_domain_get_assemblies p_domain_get_assemblies = NULL;
@@ -124,6 +125,7 @@ static fn_image_get_class_count p_image_get_class_count = NULL;
 static fn_image_get_class p_image_get_class = NULL;
 static fn_class_get_name p_class_get_name = NULL;
 static fn_class_get_namespace p_class_get_namespace = NULL;
+static fn_class_get_parent p_class_get_parent = NULL;
 
 static void *kCamSystemKlass = NULL;
 static void *kCamCacheKlass = NULL;
@@ -137,7 +139,24 @@ static void loadIl2cpp(void) {
     p_image_get_class = (fn_image_get_class)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
     p_class_get_name = (fn_class_get_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
     p_class_get_namespace = (fn_class_get_namespace)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
+    p_class_get_parent = (fn_class_get_parent)dlsym(RTLD_DEFAULT, "il2cpp_class_get_parent");
     NSLog(@"[SNE] il2cpp domain=%p image_get_class=%p", p_domain_get, p_image_get_class);
+}
+
+static void *kCamKlassList[32];
+static int kCamKlassCount = 0;
+
+static BOOL classIsA(void *cls, void *base) {
+    void *p = cls; int guard = 0;
+    while (p && guard++ < 64) {
+        if (p == base) return YES;
+        p = p_class_get_parent ? p_class_get_parent(p) : NULL;
+    }
+    return NO;
+}
+static void addCamKlass(void *cls) {
+    for (int i = 0; i < kCamKlassCount; i++) if (kCamKlassList[i] == cls) return;
+    if (kCamKlassCount < 32) kCamKlassList[kCamKlassCount++] = cls;
 }
 
 static void findKlasses(void) {
@@ -159,7 +178,21 @@ static void findKlasses(void) {
             else if (!strcmp(nm, "ActorLinker")) kActorKlass = cls;
         }
     }
-    NSLog(@"[SNE] klass camSys=%p camCache=%p actor=%p", kCamSystemKlass, kCamCacheKlass, kActorKlass);
+    kCamKlassCount = 0;
+    if (kCamSystemKlass) addCamKlass(kCamSystemKlass);
+    if (kCamSystemKlass && p_class_get_parent) {
+        for (size_t i = 0; i < n; i++) {
+            if (!asms || !asms[i]) continue;
+            void *img = p_assembly_get_image(asms[i]);
+            if (!img) continue;
+            uint32_t cnt = p_image_get_class_count(img);
+            for (uint32_t j = 0; j < cnt; j++) {
+                void *cls = p_image_get_class(img, j);
+                if (cls && classIsA(cls, kCamSystemKlass)) addCamKlass(cls);
+            }
+        }
+    }
+    NSLog(@"[SNE] klass camSys=%p camCache=%p actor=%p camSubs=%d", kCamSystemKlass, kCamCacheKlass, kActorKlass, kCamKlassCount);
 }
 
 // ---------- 内存扫描（只读，安全读：读失败返回 0） ----------
@@ -285,60 +318,89 @@ static dispatch_queue_t gScanQueue;
 static BOOL gStarted = NO;
 static volatile int gDbgScanMs = 0, gDbgActors = 0, gDbgCam = 0;
 
+static uintptr_t gCamInstCache = 0, gCamCacheCache = 0;
+static uintptr_t gActorCachePtrs[MAX_ACTORS];
+static int gActorCacheN = 0;
+static CFAbsoluteTime gLastFullScan = 0;
+static volatile int gDbgCamInstances = 0;
+static volatile float gDbgFwdLen = 0, gDbgFov = 0, gDbgNear = 0, gDbgFar = 0;
+static volatile float gDbgCamX = 0, gDbgCamY = 0, gDbgCamZ = 0;
+
 static void scanFrame(void) {
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    // 相机
-    __block uintptr_t camCache = 0;
-    if (kCamSystemKlass) {
-        __block int n = 0;
-        scanKlassInstances(kCamSystemKlass, 64, ^(uintptr_t p) {
-            if (n++ > 32) return;
-            uintptr_t cd = rp(p, kCamSys_cache);
-            if (!camCache && plausibleCamCache(cd)) camCache = cd;
-        });
+    BOOL full = (gLastFullScan == 0) || ((t0 - gLastFullScan) > 8.0) || (gActorCacheN == 0) || (gCamCacheCache == 0);
+    if (full) {
+        gLastFullScan = t0;
+        // ---- 相机实例：CameraSystem 及其子类
+        __block int camN = 0;
+        __block uintptr_t camInst = gCamInstCache;
+        for (int ki = 0; ki < kCamKlassCount; ki++) {
+            scanKlassInstances(kCamKlassList[ki], 32, ^(uintptr_t p) {
+                camN++;
+                if (!camInst) camInst = p;
+            });
+        }
+        gDbgCamInstances = camN;
+        if (camInst) {
+            gCamInstCache = camInst;
+            uintptr_t cd = rp(camInst, kCamSys_cache);
+            if (cd) gCamCacheCache = cd;
+        }
+        // ---- actor 实例缓存
+        gActorCacheN = 0;
+        if (kActorKlass) {
+            scanKlassInstances(kActorKlass, 4096, ^(uintptr_t p) {
+                if (gActorCacheN >= MAX_ACTORS) return;
+                if (!plausibleActor(p)) return;
+                gActorCachePtrs[gActorCacheN++] = p;
+            });
+        }
     }
-    if (!camCache && kCamCacheKlass) {
-        scanKlassInstances(kCamCacheKlass, 1024, ^(uintptr_t p) {
-            if (!camCache && plausibleCamCache(p)) camCache = p;
-        });
-    }
+
     FrameSnap *snap = (FrameSnap *)calloc(1, sizeof(FrameSnap));
     if (!snap) return;
-    if (camCache) {
-        snap->valid = YES;
-        snap->camx = rf(camCache, kCamCache_position);
-        snap->camy = rf(camCache, kCamCache_position + 4);
-        snap->camz = rf(camCache, kCamCache_position + 8);
-        snap->fwdx = rf(camCache, kCamCache_forward);
-        snap->fwdy = rf(camCache, kCamCache_forward + 4);
-        snap->fwdz = rf(camCache, kCamCache_forward + 8);
-        snap->fov = rf(camCache, kCamCache_fov);
-        snap->near = rf(camCache, kCamCache_near);
-        snap->far = rf(camCache, kCamCache_far);
+
+    // 相机字段（每次刷新都重新读，位置会变）
+    if (gCamCacheCache) {
+        uintptr_t cd = gCamCacheCache;
+        float fx = rf(cd, kCamCache_forward), fy = rf(cd, kCamCache_forward + 4), fz = rf(cd, kCamCache_forward + 8);
+        float fov = rf(cd, kCamCache_fov), near = rf(cd, kCamCache_near), far = rf(cd, kCamCache_far);
+        float cx = rf(cd, kCamCache_position), cy = rf(cd, kCamCache_position + 4), cz = rf(cd, kCamCache_position + 8);
+        gDbgFwdLen = sqrtf(fx * fx + fy * fy + fz * fz);
+        gDbgFov = fov; gDbgNear = near; gDbgFar = far;
+        gDbgCamX = cx; gDbgCamY = cy; gDbgCamZ = cz;
+        if (fov > 0.001f) {
+            snap->valid = YES;
+            snap->camx = cx; snap->camy = cy; snap->camz = cz;
+            snap->fwdx = fx; snap->fwdy = fy; snap->fwdz = fz;
+            snap->fov = fov; snap->near = near; snap->far = far;
+        }
     }
-    // Actor
-    if (kActorKlass) {
-        __block int count = 0;
-        scanKlassInstances(kActorKlass, 4096, ^(uintptr_t p) {
-            if (count >= MAX_ACTORS) return;
-            if (!plausibleActor(p)) return;
-            ActorSnap *a = &snap->actors[count];
-            a->ptr = p;
-            a->x = rf(p, kActor_position);
-            a->y = rf(p, kActor_position + 4);
-            a->z = rf(p, kActor_position + 8);
-            a->objId = ri(p, kActor_ObjID);
-            a->camp = ri(p, kActor_monsterCamp);
-            a->visible = ru8(p, kActor_logicVisible);
-            uintptr_t vc = rp(p, kActor_ValueComponent);
-            if (vc && (vc & 7) == 0 && vc > 0x100000000ULL) {
-                a->hp = rf(vc, kVal_actorHp);
-                a->hptotal = rf(vc, kVal_actorHpTotal);
-            }
-            count++;
-        });
-        snap->actorCount = count;
+
+    // Actor 字段
+    int count = 0;
+    for (int i = 0; i < gActorCacheN && count < MAX_ACTORS; i++) {
+        uintptr_t p = gActorCachePtrs[i];
+        if (!p) continue;
+        float x = rf(p, kActor_position), y = rf(p, kActor_position + 4), z = rf(p, kActor_position + 8);
+        int32_t oid = ri(p, kActor_ObjID);
+        if (!(oid > 0 && oid < 100000000)) continue;
+        if (!(fabsf(x) < 500 && fabsf(y) < 500 && fabsf(z) < 500)) continue;
+        ActorSnap *a = &snap->actors[count];
+        a->ptr = p;
+        a->x = x; a->y = y; a->z = z;
+        a->objId = oid;
+        a->camp = ri(p, kActor_monsterCamp);
+        a->visible = ru8(p, kActor_logicVisible);
+        uintptr_t vc = rp(p, kActor_ValueComponent);
+        if (vc && (vc & 7) == 0 && vc > 0x100000000ULL) {
+            a->hp = rf(vc, kVal_actorHp);
+            a->hptotal = rf(vc, kVal_actorHpTotal);
+        }
+        count++;
     }
+    snap->actorCount = count;
+
     pthread_mutex_lock(&gLock);
     memcpy(&gSnap, snap, sizeof(FrameSnap));
     pthread_mutex_unlock(&gLock);
@@ -432,10 +494,12 @@ static void renderOverlay(void) {
     s = gSnap;
     pthread_mutex_unlock(&gLock);
 
-    NSString *dbg = [NSString stringWithFormat:@"SNE cam=%d act=%d scan=%dms cls=%d/%d/%d il2=%d",
+    NSString *dbg = [NSString stringWithFormat:@"SNE cam=%d act=%d scan=%dms cls=%d/%d/%d sub=%d ci=%d\nf=%.2f fov=%.1f n=%.2f far=%.0f\npos=%.0f,%.0f,%.0f",
         gDbgCam, gDbgActors, gDbgScanMs,
         kCamSystemKlass ? 1 : 0, kCamCacheKlass ? 1 : 0, kActorKlass ? 1 : 0,
-        p_domain_get ? 1 : 0];
+        kCamKlassCount, gDbgCamInstances,
+        gDbgFwdLen, gDbgFov, gDbgNear, gDbgFar,
+        gDbgCamX, gDbgCamY, gDbgCamZ];
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gDbgLabel) gDbgLabel.text = dbg;
     });
