@@ -16,7 +16,7 @@
 #import <dlfcn.h>
 #import <time.h>
 #import <mach/mach.h>
-#import <mach/mach_vm.h>
+#import <pthread.h>
 #import <mach-o/dyld.h>
 #import <substrate.h>
 
@@ -208,19 +208,24 @@ static BOOL plausibleActor(uintptr_t p) {
 
 typedef void (^RegionBlock)(uintptr_t base, size_t size);
 
+// 公共 SDK 的 mach_vm.h 是 #error，这里手动声明 libsystem 里的实现
+extern kern_return_t mach_vm_region_recurse(vm_map_t target_task, uint64_t *address, uint64_t *size,
+                                            natural_t *nesting_depth, vm_region_recurse_info_t info,
+                                            mach_msg_type_number_t *infoCnt);
+
 static void forEachRegion(RegionBlock block) {
     uint64_t addr = 0x100000000ULL;
     for (;;) {
-        vm_size_t size = 0;
-        vm_region_basic_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
-        mach_port_t obj = MACH_PORT_NULL;
-        kern_return_t kr = vm_region_64(mach_task_self(), (vm_address_t *)&addr, &size,
-                                        VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj);
+        uint64_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        kern_return_t kr = mach_vm_region_recurse(mach_task_self(), &addr, &size, &depth,
+                                                  (vm_region_recurse_info_t)&info, &count);
         if (kr != KERN_SUCCESS) break;
         if ((info.protection & (VM_PROT_READ | VM_PROT_WRITE)) == (VM_PROT_READ | VM_PROT_WRITE)
             && size >= 0x1000 && size <= (128ULL << 20)) {
-            block((uintptr_t)addr, size);
+            block((uintptr_t)addr, (size_t)size);
         }
         addr += size;
         if (addr > 0x800000000000ULL) break;
@@ -230,7 +235,7 @@ static void forEachRegion(RegionBlock block) {
 static void scanKlassInstances(void *klass, int maxHits, void (^onHit)(uintptr_t)) {
     if (!klass) return;
     uintptr_t k = (uintptr_t)klass;
-    int hits = 0;
+    __block int hits = 0;
     forEachRegion(^(uintptr_t base, size_t size) {
         if (hits >= maxHits) return;
         uintptr_t p = (base + 7) & ~(uintptr_t)7;
@@ -271,7 +276,7 @@ static BOOL gStarted = NO;
 
 static void scanFrame(void) {
     // 相机
-    uintptr_t camCache = 0;
+    __block uintptr_t camCache = 0;
     if (kCamSystemKlass) {
         __block int n = 0;
         scanKlassInstances(kCamSystemKlass, 64, ^(uintptr_t p) {
@@ -285,19 +290,19 @@ static void scanFrame(void) {
             if (!camCache && plausibleCamCache(p)) camCache = p;
         });
     }
-    FrameSnap snap;
-    memset(&snap, 0, sizeof(snap));
+    FrameSnap *snap = (FrameSnap *)calloc(1, sizeof(FrameSnap));
+    if (!snap) return;
     if (camCache) {
-        snap.valid = YES;
-        snap.camx = rf(camCache, kCamCache_position);
-        snap.camy = rf(camCache, kCamCache_position + 4);
-        snap.camz = rf(camCache, kCamCache_position + 8);
-        snap.fwdx = rf(camCache, kCamCache_forward);
-        snap.fwdy = rf(camCache, kCamCache_forward + 4);
-        snap.fwdz = rf(camCache, kCamCache_forward + 8);
-        snap.fov = rf(camCache, kCamCache_fov);
-        snap.near = rf(camCache, kCamCache_near);
-        snap.far = rf(camCache, kCamCache_far);
+        snap->valid = YES;
+        snap->camx = rf(camCache, kCamCache_position);
+        snap->camy = rf(camCache, kCamCache_position + 4);
+        snap->camz = rf(camCache, kCamCache_position + 8);
+        snap->fwdx = rf(camCache, kCamCache_forward);
+        snap->fwdy = rf(camCache, kCamCache_forward + 4);
+        snap->fwdz = rf(camCache, kCamCache_forward + 8);
+        snap->fov = rf(camCache, kCamCache_fov);
+        snap->near = rf(camCache, kCamCache_near);
+        snap->far = rf(camCache, kCamCache_far);
     }
     // Actor
     if (kActorKlass) {
@@ -305,7 +310,7 @@ static void scanFrame(void) {
         scanKlassInstances(kActorKlass, 4096, ^(uintptr_t p) {
             if (count >= MAX_ACTORS) return;
             if (!plausibleActor(p)) return;
-            ActorSnap *a = &snap.actors[count];
+            ActorSnap *a = &snap->actors[count];
             a->ptr = p;
             a->x = rf(p, kActor_position);
             a->y = rf(p, kActor_position + 4);
@@ -320,11 +325,12 @@ static void scanFrame(void) {
             }
             count++;
         });
-        snap.actorCount = count;
+        snap->actorCount = count;
     }
     pthread_mutex_lock(&gLock);
-    gSnap = snap;
+    memcpy(&gSnap, snap, sizeof(FrameSnap));
     pthread_mutex_unlock(&gLock);
+    free(snap);
 }
 
 // ---------- 投影 ----------
