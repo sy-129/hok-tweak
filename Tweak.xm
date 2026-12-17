@@ -209,9 +209,15 @@ static BOOL plausibleActor(uintptr_t p) {
 typedef void (^RegionBlock)(uintptr_t base, size_t size);
 
 // 公共 SDK 的 mach_vm.h 是 #error，这里手动声明 libsystem 里的实现
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern kern_return_t mach_vm_region_recurse(vm_map_t target_task, uint64_t *address, uint64_t *size,
                                             natural_t *nesting_depth, vm_region_recurse_info_t info,
                                             mach_msg_type_number_t *infoCnt);
+#ifdef __cplusplus
+}
+#endif
 
 static void forEachRegion(RegionBlock block) {
     uint64_t addr = 0x100000000ULL;
