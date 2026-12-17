@@ -7,30 +7,26 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Theos
-        run: |
-          brew install ldid xz
-          git clone --recursive https://github.com/theos/theos.git $HOME/theos
-          curl -L https://github.com/theos/sdks/releases/download/2024-01-01/iPhoneOS.sdk.tar.xz -o /tmp/sdk.tar.xz || true
-          tar -xf /tmp/sdk.tar.xz -C $HOME/theos/sdks || true
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-          echo "$HOME/theos/bin" >> $GITHUB_PATH
+      - uses: Randomblock1/theos-action@v1
 
       - name: Build tweak
-        run: |
-          make clean package FINALPACKAGE=1
+        run: make clean package FINALPACKAGE=1 2>&1 | tee build.log
 
       - name: Collect dylib
+        if: always()
         run: |
           mkdir -p out
-          cp .theos/obj/iphone/SwiftNetworkExt.dylib out/ || cp .theos/obj/SwiftNetworkExt.dylib out/ || find .theos -name '*.dylib' -exec cp {} out/ \;
-          ls -la out
+          find .theos -name '*.dylib' -exec cp {} out/ \; || true
+          ls -la out build.log || true
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: SwiftNetworkExt
-          path: out/*
+          path: |
+            out/*
+            build.log
