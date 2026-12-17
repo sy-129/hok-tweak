@@ -285,6 +285,7 @@ static dispatch_queue_t gScanQueue;
 static BOOL gStarted = NO;
 
 static void scanFrame(void) {
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     // 相机
     __block uintptr_t camCache = 0;
     if (kCamSystemKlass) {
@@ -340,6 +341,9 @@ static void scanFrame(void) {
     pthread_mutex_lock(&gLock);
     memcpy(&gSnap, snap, sizeof(FrameSnap));
     pthread_mutex_unlock(&gLock);
+    gDbgCam = snap->valid ? 1 : 0;
+    gDbgActors = snap->actorCount;
+    gDbgScanMs = (int)((CFAbsoluteTimeGetCurrent() - t0) * 1000.0);
     free(snap);
 }
 
@@ -379,6 +383,8 @@ static UIWindow *gWin = nil;
 static CAShapeLayer *gBoxLayer = nil;
 static CAShapeLayer *gHpLayer = nil;
 static CAShapeLayer *gHpBgLayer = nil;
+static UILabel *gDbgLabel = nil;
+static volatile int gDbgScanMs = 0, gDbgActors = 0, gDbgCam = 0;
 
 static void buildOverlay(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -408,6 +414,14 @@ static void buildOverlay(void) {
         [gWin.layer addSublayer:gHpBgLayer];
         [gWin.layer addSublayer:gHpLayer];
         [gWin.layer addSublayer:gBoxLayer];
+
+        gDbgLabel = [[UILabel alloc] initWithFrame:CGRectMake(6, 70, 400, 90)];
+        gDbgLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.35];
+        gDbgLabel.textColor = [UIColor colorWithRed:1 green:0.9 blue:0.2 alpha:1];
+        gDbgLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+        gDbgLabel.numberOfLines = 0;
+        gDbgLabel.text = @"SNE loading";
+        [gWin addSubview:gDbgLabel];
     });
 }
 
@@ -417,6 +431,15 @@ static void renderOverlay(void) {
     pthread_mutex_lock(&gLock);
     s = gSnap;
     pthread_mutex_unlock(&gLock);
+
+    NSString *dbg = [NSString stringWithFormat:@"SNE cam=%d act=%d scan=%dms cls=%d/%d/%d il2=%d",
+        gDbgCam, gDbgActors, gDbgScanMs,
+        kCamSystemKlass ? 1 : 0, kCamCacheKlass ? 1 : 0, kActorKlass ? 1 : 0,
+        p_domain_get ? 1 : 0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gDbgLabel) gDbgLabel.text = dbg;
+    });
+
     if (!s.valid || !kEspEnabled) {
         gBoxLayer.path = nil; gHpLayer.path = nil; gHpBgLayer.path = nil;
         return;
@@ -482,7 +505,7 @@ static void startESP(void) {
             loadIl2cpp();
             findKlasses();
         }
-        if (kCamSystemKlass || kCamCacheKlass) scanFrame();
+        if (kCamSystemKlass || kCamCacheKlass || kActorKlass) scanFrame();
     });
     dispatch_resume(scanTimer);
 
@@ -494,8 +517,8 @@ static void startESP(void) {
 
 __attribute__((constructor)) static void tweak_init(void) {
     @autoreleasepool {
-        // 1) 尽早隐藏镜像
-        installStealth();
+        // 1) 尽早隐藏镜像（先关：排查 tersafe 崩溃）
+        // installStealth();
         // 2) 定位/WiFi
         installLocationHooks();
         installWifiHooks();
