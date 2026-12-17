@@ -18,7 +18,7 @@
 #import <mach/mach.h>
 #import <pthread.h>
 #import <mach-o/dyld.h>
-#import <substrate.h>
+#import "fishhook.h"
 
 // ---------- 可调参数 ----------
 static BOOL  kEspEnabled   = YES;
@@ -66,56 +66,45 @@ static const char *my_image_name(uint32_t idx) {
 }
 
 static void installStealth(void) {
-    MSHookFunction((void *)&_dyld_image_count, (void *)&my_image_count, (void **)&orig_image_count);
-    MSHookFunction((void *)&_dyld_get_image_name, (void *)&my_image_name, (void **)&orig_image_name);
+    struct rebinding b[2] = {
+        {"_dyld_image_count", (void *)my_image_count, (void **)&orig_image_count},
+        {"_dyld_get_image_name", (void *)my_image_name, (void **)&orig_image_name},
+    };
+    rebind_symbols(b, 2);
 }
 
 // ---------- 定位 / WiFi 伪装 ----------
-%hook CLLocation
-- (CLLocationCoordinate2D)coordinate {
+typedef CLLocationCoordinate2D (*coordIMP)(id, SEL);
+static coordIMP orig_coordinate = NULL;
+static CLLocationCoordinate2D hook_coordinate(id self_, SEL _cmd) {
     if (kFakeLoc) {
         CLLocationCoordinate2D c;
         c.latitude = kFakeLat;
         c.longitude = kFakeLng;
         return c;
     }
-    return %orig;
+    return orig_coordinate ? orig_coordinate(self_, _cmd) : CLLocationCoordinate2DMake(0, 0);
 }
-%end
 
 static void installLocationHooks(void) {
-    Class cls = objc_getClass("CLLocationManager");
-    (void)cls;
     Class loc = objc_getClass("CLLocation");
     if (!loc) return;
+    Method cm = class_getInstanceMethod(loc, sel_registerName("coordinate"));
+    if (cm) orig_coordinate = (coordIMP)method_setImplementation(cm, (IMP)hook_coordinate);
     Method m = class_getInstanceMethod(loc, sel_registerName("isSimulatedBySoftware"));
     if (m) method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
     m = class_getInstanceMethod(loc, sel_registerName("isProducedByAccessory"));
     if (m) method_setImplementation(m, imp_implementationWithBlock(^BOOL(id _self) { return NO; }));
 }
 
-static CFDictionaryRef (*orig_CNCopyCurrentNetworkInfo)(CFStringRef) = NULL;
-static CFDictionaryRef hook_CNCopyCurrentNetworkInfo(CFStringRef interfaceName) {
-    if (!kFakeWifi) return orig_CNCopyCurrentNetworkInfo ? orig_CNCopyCurrentNetworkInfo(interfaceName) : NULL;
-    CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(d, kCNNetworkInfoKeySSID, (__bridge CFStringRef)kFakeSSID);
-    CFDictionarySetValue(d, kCNNetworkInfoKeyBSSID, (__bridge CFStringRef)kFakeBSSID);
-    return d;
-}
-
 static void installWifiHooks(void) {
-    void *h = dlopen("/System/Library/PrivateFrameworks/CaptiveNetwork.framework/CaptiveNetwork", RTLD_LAZY);
-    if (!h) h = RTLD_DEFAULT;
-    void *sym = dlsym(h, "CNCopyCurrentNetworkInfo");
-    if (sym) MSHookFunction(sym, (void *)&hook_CNCopyCurrentNetworkInfo, (void **)&orig_CNCopyCurrentNetworkInfo);
-
     // NEHotspotNetwork.SSID / .BSSID (iOS 14+)
     Class ne = objc_getClass("NEHotspotNetwork");
     if (ne) {
         Method m = class_getInstanceMethod(ne, sel_registerName("SSID"));
-        if (m) method_setImplementation(m, imp_implementationWithBlock(^NSString *(id _self) { return kFakeSSID; }));
+        if (m) method_setImplementation(m, imp_implementationWithBlock(^NSString *(id _self) { return kFakeWifi ? kFakeSSID : (NSString *)nil; }));
         m = class_getInstanceMethod(ne, sel_registerName("BSSID"));
-        if (m) method_setImplementation(m, imp_implementationWithBlock(^NSString *(id _self) { return kFakeBSSID; }));
+        if (m) method_setImplementation(m, imp_implementationWithBlock(^NSString *(id _self) { return kFakeWifi ? kFakeBSSID : (NSString *)nil; }));
     }
 }
 
