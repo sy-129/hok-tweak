@@ -65,7 +65,7 @@ static const char *my_image_name(uint32_t idx) {
     return NULL;
 }
 
-static void installStealth(void) {
+static void __attribute__((unused)) installStealth(void) {
     struct rebinding b[2] = {
         {"_dyld_image_count", (void *)my_image_count, (void **)&orig_image_count},
         {"_dyld_get_image_name", (void *)my_image_name, (void **)&orig_image_name},
