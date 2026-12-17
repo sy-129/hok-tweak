@@ -216,7 +216,7 @@ static inline int32_t ri(uintptr_t p, int off) { int32_t v = 0; if (safe_read(p 
 static inline uint8_t ru8(uintptr_t p, int off) { uint8_t v = 0; if (safe_read(p + off, &v, 1)) return v; return 0; }
 static inline uintptr_t rp(uintptr_t p, int off) { uintptr_t v = 0; if (safe_read(p + off, &v, 8)) return v; return 0; }
 
-static BOOL plausibleCamCache(uintptr_t p) {
+static BOOL __attribute__((unused)) plausibleCamCache(uintptr_t p) {
     if (!p || (p & 7) || p < 0x100000000ULL) return NO;
     float fx = rf(p, kCamCache_forward), fy = rf(p, kCamCache_forward + 4), fz = rf(p, kCamCache_forward + 8);
     float len = sqrtf(fx * fx + fy * fy + fz * fz);
