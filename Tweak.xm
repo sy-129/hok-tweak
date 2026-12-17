@@ -222,11 +222,11 @@ static BOOL __attribute__((unused)) plausibleCamCache(uintptr_t p) {
     float len = sqrtf(fx * fx + fy * fy + fz * fz);
     float px = rf(p, kCamCache_position), py = rf(p, kCamCache_position + 4), pz = rf(p, kCamCache_position + 8);
     float fov = rf(p, kCamCache_fov), near = rf(p, kCamCache_near), far = rf(p, kCamCache_far);
-    if (!(len > 0.9f && len < 1.1f)) return NO;
-    if (!(fabsf(px) < 500 && fabsf(py) < 500 && fabsf(pz) < 500)) return NO;
-    if (!((fov > 20 && fov < 150) || (fov > 0.3f && fov < 2.6f))) return NO;
-    if (!(near > 0.001f && near < 20)) return NO;
-    if (!(far > 20 && far < 20000)) return NO;
+    if (!(len > 0.5f && len < 1.5f)) return NO;
+    if (!(fabsf(px) < 5000 && fabsf(py) < 5000 && fabsf(pz) < 5000)) return NO;
+    if (!((fov > 5 && fov < 179) || (fov > 0.05f && fov < 3.14f))) return NO;
+    if (!(near > 0.001f && near < 50)) return NO;
+    if (!(far > 10 && far < 50000)) return NO;
     return YES;
 }
 
@@ -322,7 +322,7 @@ static uintptr_t gCamInstCache = 0, gCamCacheCache = 0;
 static uintptr_t gActorCachePtrs[MAX_ACTORS];
 static int gActorCacheN = 0;
 static CFAbsoluteTime gLastFullScan = 0;
-static volatile int gDbgCamInstances = 0;
+static volatile int gDbgCamInstances = 0, gDbgCamValid = 0;
 static volatile float gDbgFwdLen = 0, gDbgFov = 0, gDbgNear = 0, gDbgFar = 0;
 static volatile float gDbgCamX = 0, gDbgCamY = 0, gDbgCamZ = 0;
 
@@ -331,21 +331,22 @@ static void scanFrame(void) {
     BOOL full = (gLastFullScan == 0) || ((t0 - gLastFullScan) > 8.0) || (gActorCacheN == 0) || (gCamCacheCache == 0);
     if (full) {
         gLastFullScan = t0;
-        // ---- 相机实例：CameraSystem 及其子类
-        __block int camN = 0;
-        __block uintptr_t camInst = gCamInstCache;
+        // ---- 相机实例：CameraSystem 及其子类（必须 +0x58 指向的缓存通过校验）
+        __block int camN = 0, camValid = 0;
+        __block uintptr_t bestCd = 0, bestInst = 0;
         for (int ki = 0; ki < kCamKlassCount; ki++) {
-            scanKlassInstances(kCamKlassList[ki], 32, ^(uintptr_t p) {
+            scanKlassInstances(kCamKlassList[ki], 512, ^(uintptr_t p) {
                 camN++;
-                if (!camInst) camInst = p;
+                uintptr_t cd = rp(p, kCamSys_cache);
+                if (plausibleCamCache(cd)) {
+                    camValid++;
+                    if (!bestCd) { bestCd = cd; bestInst = p; }
+                }
             });
         }
         gDbgCamInstances = camN;
-        if (camInst) {
-            gCamInstCache = camInst;
-            uintptr_t cd = rp(camInst, kCamSys_cache);
-            if (cd) gCamCacheCache = cd;
-        }
+        gDbgCamValid = camValid;
+        if (bestCd) { gCamInstCache = bestInst; gCamCacheCache = bestCd; }
         // ---- actor 实例缓存
         gActorCacheN = 0;
         if (kActorKlass) {
@@ -494,10 +495,10 @@ static void renderOverlay(void) {
     s = gSnap;
     pthread_mutex_unlock(&gLock);
 
-    NSString *dbg = [NSString stringWithFormat:@"SNE cam=%d act=%d scan=%dms cls=%d/%d/%d sub=%d ci=%d\nf=%.2f fov=%.1f n=%.2f far=%.0f\npos=%.0f,%.0f,%.0f",
+    NSString *dbg = [NSString stringWithFormat:@"SNE cam=%d act=%d scan=%dms cls=%d/%d/%d sub=%d ci=%d cv=%d\nf=%.2f fov=%.1f n=%.2f far=%.0f\npos=%.0f,%.0f,%.0f",
         gDbgCam, gDbgActors, gDbgScanMs,
         kCamSystemKlass ? 1 : 0, kCamCacheKlass ? 1 : 0, kActorKlass ? 1 : 0,
-        kCamKlassCount, gDbgCamInstances,
+        kCamKlassCount, gDbgCamInstances, gDbgCamValid,
         gDbgFwdLen, gDbgFov, gDbgNear, gDbgFar,
         gDbgCamX, gDbgCamY, gDbgCamZ];
     dispatch_async(dispatch_get_main_queue(), ^{
