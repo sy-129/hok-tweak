@@ -283,6 +283,7 @@ static FrameSnap gSnap;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static dispatch_queue_t gScanQueue;
 static BOOL gStarted = NO;
+static volatile int gDbgScanMs = 0, gDbgActors = 0, gDbgCam = 0;
 
 static void scanFrame(void) {
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -384,7 +385,6 @@ static CAShapeLayer *gBoxLayer = nil;
 static CAShapeLayer *gHpLayer = nil;
 static CAShapeLayer *gHpBgLayer = nil;
 static UILabel *gDbgLabel = nil;
-static volatile int gDbgScanMs = 0, gDbgActors = 0, gDbgCam = 0;
 
 static void buildOverlay(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
